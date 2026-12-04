@@ -37,6 +37,13 @@ export default async function registerBackupRoutes(app, pool) {
         JSON.stringify(o)
       ]);
 
+      // Old clients may upload a complete backup without estimate fields.
+      // Keep them only for the same unchanged forecast, never across replacements.
+      const savedEstimates = await c.query(`
+        SELECT id,purchase_estimated,resale_estimated,margin_estimated,repair_estimated,fee_estimated
+        FROM tracked_items WHERE repair_estimated IS NOT NULL OR fee_estimated IS NOT NULL
+      `);
+      const estimatesById = new Map(savedEstimates.rows.map(row => [row.id, row]));
       await c.query("DELETE FROM tracked_items");
       await c.query("DELETE FROM alerts");
       await c.query("DELETE FROM stock_parts");
@@ -109,6 +116,12 @@ export default async function registerBackupRoutes(app, pool) {
             "vendu"
           ].includes(x.statut) ? x.statut : "repere";
 
+          const old = estimatesById.get(String(x.id));
+          const sameForecast = old && num(x.achatPrev) === num(old.purchase_estimated)
+            && num(x.reventePrev) === num(old.resale_estimated)
+            && num(x.margePrev) === num(old.margin_estimated);
+          const repairEstimated = num(x.piecesPrev) ?? (sameForecast ? num(old.repair_estimated) : null);
+          const feeEstimated = num(x.fraisPrev) ?? (sameForecast ? num(old.fee_estimated) : null);
           await c.query(`
             INSERT INTO tracked_items(
               id,
@@ -133,13 +146,15 @@ export default async function registerBackupRoutes(app, pool) {
               delivery_date,
               notes,
               status_dates,
-              created_at
+              created_at,
+              repair_estimated,
+              fee_estimated
             )
             VALUES(
               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
               $12,$13,$14,$15,$16,$17,$18,$19,$20,
               $21,$22::jsonb,
-              COALESCE(to_timestamp($23 / 1000.0), now())
+              COALESCE(to_timestamp($23 / 1000.0), now()),$24,$25
             )
             ON CONFLICT(id) DO UPDATE SET
               profile_id=EXCLUDED.profile_id,
@@ -162,7 +177,9 @@ export default async function registerBackupRoutes(app, pool) {
               parts_ordered=EXCLUDED.parts_ordered,
               delivery_date=EXCLUDED.delivery_date,
               notes=EXCLUDED.notes,
-              status_dates=EXCLUDED.status_dates
+              status_dates=EXCLUDED.status_dates,
+              repair_estimated=EXCLUDED.repair_estimated,
+              fee_estimated=EXCLUDED.fee_estimated
           `, [
             String(x.id),
             profileId,
@@ -186,7 +203,9 @@ export default async function registerBackupRoutes(app, pool) {
             x.livraison || null,
             String(x.notes || ""),
             JSON.stringify(x.dates || {}),
-            num(x.date)
+            num(x.date),
+            repairEstimated,
+            feeEstimated
           ]);
 
           tracked++;

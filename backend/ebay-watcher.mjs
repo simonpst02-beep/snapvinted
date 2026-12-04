@@ -1,14 +1,8 @@
+import { resaleRequest, resaleEstimateFromListings } from "./resale-engine.mjs";
+
 const API = "https://api.ebay.com";
 
 const HS = "7000";
-const OK = "1000|1500|2000|2010|2020|2030|2500|3000";
-
-const ACCESS =
-  /(coque|housse|[ée]tui|bo[iî]te vide|boite seule|chargeur|c[aâ]ble|verre tremp[ée]|protection|film|support|pi[eè]ces? d[ée]tach[ée]es?|carte m[eè]re|[ée]cran seul|nappe|batterie seule)/i;
-
-const HS_WORDS =
-  /(hs|panne|pour pi[eè]ces?|d[ée]fectueu[sx]e?|cass[ée]e?s?|ne fonctionne pas|bloqu[ée]e?s?|ne s'allume pas|en l'[ée]tat|for parts|broken)/giu;
-
 let tokenCache = {
   value: null,
   expires: 0
@@ -26,57 +20,6 @@ const num = v => {
 };
 
 
-function median(values) {
-  const a = [...values].sort((a, b) => a - b);
-
-  if (!a.length) return 0;
-
-  const m = Math.floor(a.length / 2);
-
-  return a.length % 2
-    ? a[m]
-    : (a[m - 1] + a[m]) / 2;
-}
-
-
-function robust(values) {
-  const a = values
-    .map(Number)
-    .filter(v => Number.isFinite(v) && v > 0);
-
-  if (!a.length) {
-    return {
-      value: null,
-      count: 0,
-      min: null,
-      max: null
-    };
-  }
-
-  const med = median(a);
-
-  const good = a
-    .filter(v => v >= med * 0.5 && v <= med * 2)
-    .sort((x, y) => x - y);
-
-  if (!good.length) {
-    return {
-      value: null,
-      count: 0,
-      min: null,
-      max: null
-    };
-  }
-
-  return {
-    value: median(good),
-    count: good.length,
-    min: good[0],
-    max: good[good.length - 1]
-  };
-}
-
-
 function priceOf(item) {
   return num(
     item?.price?.value ??
@@ -89,19 +32,6 @@ function shippingOf(item) {
   return num(
     item?.shippingOptions?.[0]?.shippingCost?.value
   ) ?? 0;
-}
-
-
-function cleanTitle(title) {
-  return String(title || "")
-    .toLowerCase()
-    .replace(HS_WORDS, " ")
-    .replace(/\blot\s*(de\s*)?\d+\b/gi, " ")
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 6)
-    .join(" ");
 }
 
 
@@ -184,6 +114,8 @@ async function ebaySearch(options, stats) {
     );
   }
 
+  if (options.buying) filters.push(`buyingOptions:{${options.buying}}`);
+
   if (options.france) {
     filters.push("itemLocationCountry:FR");
   }
@@ -260,14 +192,13 @@ async function getSettings(pool) {
 }
 
 
-async function resaleEstimate(
+export async function resaleEstimate(
   pool,
   item,
   stats
 ) {
-  const key = item.epid
-    ? "epid:" + item.epid
-    : "q:" + cleanTitle(item.title);
+  const {key, ...search} = resaleRequest(item, process.env.EBAY_MARKETPLACE || "EBAY_FR") || {};
+  if (!key) return null;
 
   const cached = await pool.query(`
     SELECT *
@@ -289,45 +220,15 @@ async function resaleEstimate(
     };
   }
 
-  const search = item.epid
-    ? { epid: item.epid }
-    : { query: cleanTitle(item.title) };
-
-  const usable = list =>
-    list
-      .filter(x => !ACCESS.test(x.title || ""))
-      .filter(
-        x => !new RegExp(HS_WORDS.source, "iu").test(x.title || "")
-      )
-      .map(priceOf)
-      .filter(v => v > 0);
-
-  let list = await ebaySearch({
+  const list = await ebaySearch({
     ...search,
     condition: "3000",
-    limit: 30
+    buying: "FIXED_PRICE",
+    limit: 40
   }, stats);
-
-  let estimate = robust(usable(list));
-  let used = true;
-
-  if (estimate.count < 3) {
-    list = await ebaySearch({
-      ...search,
-      condition: OK,
-      limit: 25
-    }, stats);
-
-    estimate = robust(usable(list));
-    used = false;
-  }
-
-  if (
-    estimate.value == null ||
-    estimate.count < 3
-  ) {
-    return null;
-  }
+  const estimate = resaleEstimateFromListings(item, list);
+  if (estimate.value == null) return null;
+  const used = true;
 
   await pool.query(`
     INSERT INTO ebay_resale_cache(
@@ -537,7 +438,7 @@ async function scanAlert(
         (item.buyingOptions || [])
           .join(","),
         item.itemLocation?.country === "FR",
-        JSON.stringify(item)
+        JSON.stringify({...item, spyResaleBasis:"asking-v2", spySampleCount:resale.count})
       ]);
 
       seenIds.push(String(item.itemId));
@@ -771,6 +672,8 @@ export default async function registerEbayWatcher(
           lc.purchase_price,
           lc.shipping_price,
           lc.resale_estimate,
+          lc.raw_data->>'spyResaleBasis' AS resale_basis,
+          lc.raw_data->>'spySampleCount' AS resale_sample_count,
           lc.repair_estimate,
           lc.ebay_fee_estimate,
           lc.net_margin,

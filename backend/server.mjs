@@ -47,7 +47,9 @@ const suivi = r => ({
   min: n(r.resale_min),
   max: n(r.resale_max),
   occ: r.resale_is_used,
-  margePrev: n(r.margin_estimated) ?? 0,
+  margePrev: n(r.margin_estimated),
+  piecesPrev: n(r.repair_estimated),
+  fraisPrev: n(r.fee_estimated),
   statut: r.status,
   achat: r.purchase_actual == null ? "" : n(r.purchase_actual),
   pieces: r.parts_cost == null ? "" : n(r.parts_cost),
@@ -233,7 +235,9 @@ app.post("/api/tracked", async (req, reply) => {
     x.commande || null,
     x.livraison || null,
     x.notes || "",
-    JSON.stringify(x.dates || {})
+    JSON.stringify(x.dates || {}),
+    n(x.piecesPrev),
+    n(x.fraisPrev)
   ];
 
   const r = await pool.query(`
@@ -259,11 +263,13 @@ app.post("/api/tracked", async (req, reply) => {
       parts_ordered,
       delivery_date,
       notes,
-      status_dates
+      status_dates,
+      repair_estimated,
+      fee_estimated
     )
     VALUES(
       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
-      $12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22
+      $12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
     )
     ON CONFLICT(id) DO UPDATE SET
       profile_id=EXCLUDED.profile_id,
@@ -286,7 +292,17 @@ app.post("/api/tracked", async (req, reply) => {
       parts_ordered=EXCLUDED.parts_ordered,
       delivery_date=EXCLUDED.delivery_date,
       notes=EXCLUDED.notes,
-      status_dates=EXCLUDED.status_dates
+      status_dates=EXCLUDED.status_dates,
+      repair_estimated=COALESCE(EXCLUDED.repair_estimated,CASE WHEN
+        EXCLUDED.purchase_estimated IS NOT DISTINCT FROM tracked_items.purchase_estimated
+        AND EXCLUDED.resale_estimated IS NOT DISTINCT FROM tracked_items.resale_estimated
+        AND EXCLUDED.margin_estimated IS NOT DISTINCT FROM tracked_items.margin_estimated
+        THEN tracked_items.repair_estimated END),
+      fee_estimated=COALESCE(EXCLUDED.fee_estimated,CASE WHEN
+        EXCLUDED.purchase_estimated IS NOT DISTINCT FROM tracked_items.purchase_estimated
+        AND EXCLUDED.resale_estimated IS NOT DISTINCT FROM tracked_items.resale_estimated
+        AND EXCLUDED.margin_estimated IS NOT DISTINCT FROM tracked_items.margin_estimated
+        THEN tracked_items.fee_estimated END)
     RETURNING *
   `, params);
 
@@ -308,6 +324,8 @@ app.patch("/api/tracked/:id", async (req, reply) => {
     max: ["resale_max", n],
     occ: ["resale_is_used", v => v == null ? null : Boolean(v)],
     margePrev: ["margin_estimated", n],
+    piecesPrev: ["repair_estimated", n],
+    fraisPrev: ["fee_estimated", n],
     statut: ["status", String],
     achat: ["purchase_actual", n],
     pieces: ["parts_cost", n],
