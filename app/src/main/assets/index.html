@@ -384,6 +384,7 @@
     </div>
     <div class="watchmeta" id="watchMeta"></div>
     <div id="watchList"></div>
+    <button id="watchMore" type="button" class="btn" hidden>Voir plus d’annonces</button>
   </section>
 
   <input type="file" id="scanIn" accept="image/*" capture="environment" hidden>
@@ -1432,12 +1433,15 @@ const watchAgo=t=>{
   return new Date(n).toLocaleDateString("fr-FR");
 };
 
+const WATCH_PAGE_SIZE=30;
+let watchVisible=WATCH_PAGE_SIZE;
 function renderServerDeals(){
   const box=$("watchList");
   const sec=$("watchSec");
   const meta=$("watchMeta");
 
-  if(!box||!sec||!meta)return;
+  const more=$("watchMore");
+  if(!box||!sec||!meta||!more)return;
 
   const deals=store.json("watch_candidates",[]);
   const status=store.json("watch_status",{});
@@ -1448,6 +1452,15 @@ function renderServerDeals(){
   }
 
   sec.hidden=false;
+  more.hidden=watchVisible>=deals.length;
+  more.textContent="Voir "+Math.min(WATCH_PAGE_SIZE,Math.max(0,deals.length-watchVisible))+" de plus";
+  more.onclick=()=>{
+    if(more.hidden)return;
+    const old=watchVisible;
+    watchVisible+=WATCH_PAGE_SIZE;
+    renderServerDeals();
+    markServerDealsSeen(deals.slice(old,watchVisible));
+  };
 
   const nouveaux=deals.filter(
     x=>x.state==="new"||x.__new
@@ -1483,7 +1496,7 @@ function renderServerDeals(){
     suiviTous().map(x=>String(x.id))
   );
 
-  box.innerHTML=deals.map((d,i)=>{
+  box.innerHTML=deals.slice(0,watchVisible).map((d,i)=>{
     const achat=
       (+d.purchase_price||0)+
       (+d.shipping_price||0);
@@ -1653,7 +1666,7 @@ async function loadServerDeals(manual=false){
       http(
         "GET",
         SPY_SERVER+
-        "/api/watch/candidates?status=new,seen&limit=30"
+        "/api/watch/candidates?status=new,seen&limit=200"
       ),
 
       http(
@@ -1708,7 +1721,7 @@ async function loadServerDeals(manual=false){
      * jusqu'au prochain rafraîchissement.
      */
     setTimeout(
-      ()=>markServerDealsSeen(mapped),
+      ()=>markServerDealsSeen(mapped.slice(0,watchVisible)),
       1200
     );
 
